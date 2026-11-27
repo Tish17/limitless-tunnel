@@ -43,12 +43,19 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
     // graph (world-space, sorted along the street). Z sits on the road
     // centerline between the two lamp rows (z=-7900 and z=-6401), Y is a
     // rider's eye height above the road surface (~1.7m once scaled).
+    //
+    // StreetLamp3 (x=-18800.0) and StreetLamp7 (x=-17835.6) stand almost
+    // directly across the road from each other, barely 964 units apart on X.
+    // Feeding both into the Catmull-Rom spline next to neighboring points
+    // 7000+ units away makes the curve overshoot and briefly reverse on X,
+    // which is what flips buildings from one side of the screen to the
+    // other mid-flight. Merging them into their midpoint keeps the path
+    // monotonic along the street.
     let control_points = vec![
         Vec3::new(-34950.0, 170.0, -7150.0),
         Vec3::new(-31808.14, 170.0, -7150.0),
         Vec3::new(-25983.96, 170.0, -7150.0),
-        Vec3::new(-18800.0, 170.0, -7150.0),
-        Vec3::new(-17835.59, 170.0, -7150.0),
+        Vec3::new(-18317.8, 170.0, -7150.0),
         Vec3::new(-4794.79, 170.0, -7150.0),
         Vec3::new(2913.36, 170.0, -7150.0),
         Vec3::new(5864.18, 170.0, -7150.0),

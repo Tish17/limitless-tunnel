@@ -17,8 +17,10 @@ use bevy::{
 /// human-ish scale (meters) for the camera speed/FOV values below to make sense.
 const SCENE_SCALE: f32 = 1.0 / 100.0;
 
-/// How long the flythrough takes to go from a crawl to full NZT speed, in seconds.
-const RAMP_UP_SECONDS: f32 = 6.0;
+/// How long the initial ramp-in takes before the flythrough settles into its
+/// constant cruise speed, in seconds. The movie's shot reads as a steady,
+/// near-constant push forward rather than a continuously-accelerating one.
+const RAMP_UP_SECONDS: f32 = 1.5;
 
 fn main() {
     App::new()
@@ -79,7 +81,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
         Vignette::default(),
         LensDistortion::default(),
         MotionBlur {
-            shutter_angle: 0.3,
+            shutter_angle: 0.15,
             samples: 2,
         },
         CameraPath {
@@ -123,7 +125,9 @@ fn fly_camera(
         let eased = intensity * intensity * (3.0 - 2.0 * intensity); // smoothstep
 
         let max_t = path.curve.domain().end();
-        let speed = 0.05 + eased * 0.5; // domain units per second
+        // Ramp from a crawl up to a constant cruise speed, then hold it —
+        // the movie's shot doesn't keep accelerating for its whole length.
+        let speed = 0.05 + eased * 0.2;
         path.t = (path.t + speed * time.delta_secs()).min(max_t);
 
         let pos = path.curve.position(path.t);
@@ -135,14 +139,14 @@ fn fly_camera(
         }
 
         if let Projection::Perspective(perspective) = &mut *projection {
-            perspective.fov = (45.0 + eased * 55.0).to_radians();
+            perspective.fov = (45.0 + eased * 20.0).to_radians();
         }
 
-        chromatic.intensity = eased * 0.25;
-        chromatic.max_samples = 8 + (eased * 48.0) as u32;
+        chromatic.intensity = eased * 0.06;
+        chromatic.max_samples = 8 + (eased * 24.0) as u32;
 
-        vignette.intensity = eased * 0.6;
+        vignette.intensity = eased * 0.35;
 
-        lens.intensity = eased * 0.3;
+        lens.intensity = eased * 0.12;
     }
 }

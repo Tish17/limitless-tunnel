@@ -22,10 +22,10 @@ const SCENE_SCALE: f32 = 1.0 / 100.0;
 const ZOOM_DURATION_SECONDS: f32 = 5.0;
 
 /// Field of view at the start of the shot, in degrees.
-const FOV_START_DEGREES: f32 = 75.0;
+const FOV_START_DEGREES: f32 = 130.0;
 
 /// Field of view at the end of the shot, in degrees — narrower reads as "zoomed in".
-const FOV_END_DEGREES: f32 = 15.0;
+const FOV_END_DEGREES: f32 = 1.0;
 
 fn main() {
     App::new()

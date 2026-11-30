@@ -47,27 +47,35 @@ const FLIGHT_BASE_SPEED: f32 = 2.0;
 /// multiplies by `e^a ≈ 1.42` every second of flight.
 const FLIGHT_GROWTH_RATE: f32 = 0.35;
 
-/// How long the zoom takes to go from its starting to its ending FOV, in seconds.
+/// How long the post-process intensities (chromatic aberration, vignette,
+/// lens distortion) take to ramp up to their peak, in seconds. FOV itself no
+/// longer uses this — see `FOV_DECAY_RATE` below.
 const ZOOM_DURATION_SECONDS: f32 = 5.0;
 
-/// Field of view at the start of the shot, in degrees.
+/// Field of view at t=0 (`FOVmax` in `FOV(t) = FOVmin + (FOVmax - FOVmin) * e^(-k*t)`),
+/// in degrees.
 ///
-/// Buildings in this scene are only ~32 world units tall. At the old value
-/// of 130° (a 65° half-angle), the view cone clears their rooftops by
+/// Buildings in this scene are only ~32 world units tall. At a wide value
+/// like 130° (a 65° half-angle), the view cone clears their rooftops by
 /// ~50 world units away and keeps opening from there — the camera ends up
 /// staring into empty sky over the buildings almost immediately, which is
-/// what exposed Bevy's default clear color (a plain dark gray) with no sky
+/// what exposes Bevy's default clear color (a plain dark gray) with no sky
 /// or fog to hide it. 100° keeps a dramatic wide-angle opening shot without
 /// immediately looking over the rooftops.
-const FOV_START_DEGREES: f32 = 100.0;
+const FOV_MAX_DEGREES: f32 = 100.0;
 
-/// Field of view at the end of the shot, in degrees — narrower reads as "zoomed in".
+/// Field of view as t→∞ (`FOVmin` in the formula above), in degrees —
+/// narrower reads as "zoomed in".
 ///
 /// 1° (near-telescopic) combined with full-strength lens distortion and
 /// chromatic aberration made the buildings warp and fringe so hard the shot
-/// read as broken rather than intense. 12° keeps a strong "zoomed in" push
+/// read as broken rather than intense. 40° keeps a strong "zoomed in" push
 /// without the extreme end of the curve.
-const FOV_END_DEGREES: f32 = 100.0;
+const FOV_MIN_DEGREES: f32 = 40.0;
+
+/// Decay rate (`k` in `FOV(t) = FOVmin + (FOVmax - FOVmin) * e^(-k*t)`), per
+/// second. Larger values reach `FOVmin` faster.
+const FOV_DECAY_RATE: f32 = 0.5;
 
 /// Z position of the road centerline (pre-scale), on the street's original
 /// tile (tile index 0). Every tile repeats this same local layout, so a
@@ -127,7 +135,7 @@ fn setup(
         Hdr,
         Transform::from_translation(start).looking_to(Vec3::X, Vec3::Y),
         Projection::Perspective(PerspectiveProjection {
-            fov: FOV_START_DEGREES.to_radians(),
+            fov: FOV_MAX_DEGREES.to_radians(),
             ..default()
         }),
         ChromaticAberration::default(),
@@ -233,7 +241,8 @@ fn zoom_camera(
         let eased = t * t * (3.0 - 2.0 * t); // smoothstep
 
         if let Projection::Perspective(perspective) = &mut *projection {
-            let fov_degrees = FOV_START_DEGREES + eased * (FOV_END_DEGREES - FOV_START_DEGREES);
+            let fov_degrees = FOV_MIN_DEGREES
+                + (FOV_MAX_DEGREES - FOV_MIN_DEGREES) * ops::exp(-FOV_DECAY_RATE * zoom.elapsed);
             perspective.fov = fov_degrees.to_radians();
         }
 

@@ -45,7 +45,15 @@ const FLIGHT_SPEED: f32 = 20.0;
 const ZOOM_DURATION_SECONDS: f32 = 5.0;
 
 /// Field of view at the start of the shot, in degrees.
-const FOV_START_DEGREES: f32 = 130.0;
+///
+/// Buildings in this scene are only ~32 world units tall. At the old value
+/// of 130° (a 65° half-angle), the view cone clears their rooftops by
+/// ~50 world units away and keeps opening from there — the camera ends up
+/// staring into empty sky over the buildings almost immediately, which is
+/// what exposed Bevy's default clear color (a plain dark gray) with no sky
+/// or fog to hide it. 100° keeps a dramatic wide-angle opening shot without
+/// immediately looking over the rooftops.
+const FOV_START_DEGREES: f32 = 100.0;
 
 /// Field of view at the end of the shot, in degrees — narrower reads as "zoomed in".
 const FOV_END_DEGREES: f32 = 1.0;

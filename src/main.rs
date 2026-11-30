@@ -61,7 +61,7 @@ const FOV_START_DEGREES: f32 = 100.0;
 /// chromatic aberration made the buildings warp and fringe so hard the shot
 /// read as broken rather than intense. 12° keeps a strong "zoomed in" push
 /// without the extreme end of the curve.
-const FOV_END_DEGREES: f32 = 12.0;
+const FOV_END_DEGREES: f32 = 100.0;
 
 /// Z position of the road centerline (pre-scale), on the street's original
 /// tile (tile index 0). Every tile repeats this same local layout, so a

@@ -40,11 +40,11 @@ const LOADED_TILE_RADIUS: i64 = 10;
 
 /// Forward speed along the street, in world units (meters) per second.
 /// Constant — the camera no longer accelerates over time.
-const FLIGHT_SPEED: f32 = 20.0;
+const FLIGHT_SPEED: f32 = 0.0;
 
 /// How long the post-process intensities (chromatic aberration, vignette,
 /// lens distortion) take to ramp up to their peak, in seconds.
-const ZOOM_DURATION_SECONDS: f32 = 5.0;
+const ZOOM_DURATION_SECONDS: f32 = 10.0;
 
 /// Field of view at the start of the shot, in degrees.
 ///
@@ -55,7 +55,7 @@ const ZOOM_DURATION_SECONDS: f32 = 5.0;
 /// what exposes Bevy's default clear color (a plain dark gray) with no sky
 /// or fog to hide it. 100° keeps a dramatic wide-angle opening shot without
 /// immediately looking over the rooftops.
-const FOV_START_DEGREES: f32 = 100.0;
+const FOV_START_DEGREES: f32 = 140.0;
 
 /// Field of view once the zoom-in finishes, in degrees — narrower reads as
 /// "zoomed in".
@@ -64,7 +64,7 @@ const FOV_START_DEGREES: f32 = 100.0;
 /// chromatic aberration made the buildings warp and fringe so hard the shot
 /// read as broken rather than intense. 12° keeps a strong "zoomed in" push
 /// without the extreme end of the curve.
-const FOV_END_DEGREES: f32 = 12.0;
+const FOV_END_DEGREES: f32 = 10.0;
 
 /// How long the FOV takes to go from `FOV_START_DEGREES` to
 /// `FOV_END_DEGREES`, in seconds. The FOV changes at a constant rate

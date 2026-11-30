@@ -18,6 +18,15 @@ use bevy::{
 /// human-ish scale (meters) for the camera position/FOV values below to make sense.
 const SCENE_SCALE: f32 = 1.0 / 100.0;
 
+/// Width of the scene's mesh bounding box along X, in raw glTF units
+/// (measured from accessor min/max: -38600.0..17200.0). Offsetting repeated
+/// copies of the scene by exactly this width tiles them edge-to-edge along
+/// the street with no gap or overlap, extending how far it runs.
+const STREET_TILE_WIDTH: f32 = 55800.0;
+
+/// How many copies of the street to place end-to-end, including the original.
+const STREET_TILE_COUNT: u32 = 4;
+
 /// How long the zoom takes to go from its starting to its ending FOV, in seconds.
 const ZOOM_DURATION_SECONDS: f32 = 5.0;
 
@@ -96,10 +105,17 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
         ZoomState::default(),
     ));
 
-    commands.spawn((
-        WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset("model.glb"))),
-        Transform::from_scale(Vec3::splat(SCENE_SCALE)),
-    ));
+    // Tile copies of the street end-to-end along X to extend how far it runs.
+    // Each copy is offset by the scene's own width, so the far edge of one
+    // copy lines up with the near edge of the next (no gap or overlap).
+    for i in 0..STREET_TILE_COUNT {
+        let offset_x = i as f32 * STREET_TILE_WIDTH * SCENE_SCALE;
+        commands.spawn((
+            WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset("model.glb"))),
+            Transform::from_translation(Vec3::new(offset_x, 0.0, 0.0))
+                .with_scale(Vec3::splat(SCENE_SCALE)),
+        ));
+    }
 
     commands.spawn((
         DirectionalLight {

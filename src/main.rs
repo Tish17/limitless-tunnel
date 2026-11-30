@@ -1,10 +1,11 @@
-//! "Limitless" tunnel-vision flythrough: camera races along a spline through
-//! the street scene while chromatic aberration / vignette / lens distortion /
-//! motion blur ramp up to mimic the NZT-48 effect from the movie.
+//! "Limitless" tunnel-vision shot: the camera holds still on the street while
+//! its field of view gradually narrows (a crash zoom), with chromatic
+//! aberration / vignette / lens distortion / motion blur ramping up alongside
+//! it to mimic the NZT-48 effect from the movie.
 
 use bevy::{
     camera::Hdr,
-    math::cubic_splines::{CubicCardinalSpline, CubicCurve},
+    math::cubic_splines::CubicCardinalSpline,
     post_process::{
         effect_stack::{ChromaticAberration, LensDistortion, Vignette},
         motion_blur::MotionBlur,
@@ -14,28 +15,30 @@ use bevy::{
 
 /// Scale factor applied to the raw glTF scene. The source model's units put
 /// the street roughly 60_000 units across, so we shrink it down to a
-/// human-ish scale (meters) for the camera speed/FOV values below to make sense.
+/// human-ish scale (meters) for the camera position/FOV values below to make sense.
 const SCENE_SCALE: f32 = 1.0 / 100.0;
 
-/// How long the initial ramp-in takes before the flythrough settles into its
-/// constant cruise speed, in seconds. The movie's shot reads as a steady,
-/// near-constant push forward rather than a continuously-accelerating one.
-const RAMP_UP_SECONDS: f32 = 1.5;
+/// How long the zoom takes to go from its starting to its ending FOV, in seconds.
+const ZOOM_DURATION_SECONDS: f32 = 5.0;
+
+/// Field of view at the start of the shot, in degrees.
+const FOV_START_DEGREES: f32 = 75.0;
+
+/// Field of view at the end of the shot, in degrees — narrower reads as "zoomed in".
+const FOV_END_DEGREES: f32 = 15.0;
 
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
         .add_systems(Startup, setup)
-        .add_systems(Update, fly_camera)
+        .add_systems(Update, zoom_camera)
         .run();
 }
 
-/// Marker + state for the entity that flies along the street.
-#[derive(Component)]
-struct CameraPath {
-    curve: CubicCurve<Vec3>,
-    /// Parametric position along the curve, in the curve's own domain (0..=segments).
-    t: f32,
+/// State for the zoom animation. The camera itself doesn't move; this just
+/// tracks how far into the zoom we are.
+#[derive(Component, Default)]
+struct ZoomState {
     elapsed: f32,
 }
 
@@ -70,11 +73,17 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
         .to_curve()
         .expect("need at least 4 control points to build a curve");
 
+    // Plant the camera at the start of the street, looking down it, and
+    // leave it there — the shot is a static zoom, not a flythrough.
+    let start = curve.position(0.0);
+    let look_at = curve.position(0.2);
+
     commands.spawn((
         Camera3d::default(),
         Hdr,
+        Transform::from_translation(start).looking_at(look_at, Vec3::Y),
         Projection::Perspective(PerspectiveProjection {
-            fov: 45.0_f32.to_radians(),
+            fov: FOV_START_DEGREES.to_radians(),
             ..default()
         }),
         ChromaticAberration::default(),
@@ -84,11 +93,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
             shutter_angle: 0.15,
             samples: 2,
         },
-        CameraPath {
-            curve,
-            t: 0.0,
-            elapsed: 0.0,
-        },
+        ZoomState::default(),
     ));
 
     commands.spawn((
@@ -106,40 +111,24 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
     ));
 }
 
-fn fly_camera(
+fn zoom_camera(
     time: Res<Time>,
     mut query: Query<(
-        &mut Transform,
         &mut Projection,
-        &mut CameraPath,
+        &mut ZoomState,
         &mut ChromaticAberration,
         &mut Vignette,
         &mut LensDistortion,
     )>,
 ) {
-    for (mut transform, mut projection, mut path, mut chromatic, mut vignette, mut lens) in
-        &mut query
-    {
-        path.elapsed += time.delta_secs();
-        let intensity = (path.elapsed / RAMP_UP_SECONDS).clamp(0.0, 1.0);
-        let eased = intensity * intensity * (3.0 - 2.0 * intensity); // smoothstep
-
-        let max_t = path.curve.domain().end();
-        // Ramp from a crawl up to a constant cruise speed, then hold it —
-        // the movie's shot doesn't keep accelerating for its whole length.
-        let speed = 0.05 + eased * 0.2;
-        path.t = (path.t + speed * time.delta_secs()).min(max_t);
-
-        let pos = path.curve.position(path.t);
-        let look_ahead_t = (path.t + 0.05).min(max_t);
-        let look_at = path.curve.position(look_ahead_t);
-        transform.translation = pos;
-        if (look_at - pos).length_squared() > 1e-6 {
-            transform.look_at(look_at, Vec3::Y);
-        }
+    for (mut projection, mut zoom, mut chromatic, mut vignette, mut lens) in &mut query {
+        zoom.elapsed += time.delta_secs();
+        let t = (zoom.elapsed / ZOOM_DURATION_SECONDS).clamp(0.0, 1.0);
+        let eased = t * t * (3.0 - 2.0 * t); // smoothstep
 
         if let Projection::Perspective(perspective) = &mut *projection {
-            perspective.fov = (45.0 + eased * 20.0).to_radians();
+            let fov_degrees = FOV_START_DEGREES + eased * (FOV_END_DEGREES - FOV_START_DEGREES);
+            perspective.fov = fov_degrees.to_radians();
         }
 
         chromatic.intensity = eased * 0.06;

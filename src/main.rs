@@ -12,14 +12,13 @@
 
 use bevy::{
     camera::Hdr,
-    math::ops,
     post_process::{
         effect_stack::{ChromaticAberration, LensDistortion, Vignette},
         motion_blur::MotionBlur,
     },
     prelude::*,
 };
-use std::{collections::BTreeMap, f32::consts::TAU};
+use std::collections::BTreeMap;
 
 /// Scale factor applied to the raw glTF scene. The source model's units put
 /// the street roughly 60_000 units across, so we shrink it down to a
@@ -63,16 +62,6 @@ const FOV_START_DEGREES: f32 = 100.0;
 /// read as broken rather than intense. 12° keeps a strong "zoomed in" push
 /// without the extreme end of the curve.
 const FOV_END_DEGREES: f32 = 12.0;
-
-/// Once the initial zoom-in finishes, the tunnel effect doesn't just freeze
-/// at its peak — it keeps "breathing": FOV and the post-process intensities
-/// oscillate forever in a small loop around the peak value, so the effect
-/// never visibly turns off no matter how long the flight runs. This is how
-/// far the FOV swings from [`FOV_END_DEGREES`] on each side of the breath.
-const BREATHING_FOV_AMPLITUDE_DEGREES: f32 = 4.0;
-
-/// How long one full breathing cycle (in and back out) takes, in seconds.
-const BREATHING_PERIOD_SECONDS: f32 = 2.5;
 
 /// Night-sky color used for both the background clear color and the fog
 /// the camera fades into. Bevy's default clear color is a flat engine gray
@@ -259,29 +248,19 @@ fn zoom_camera(
         let t = (zoom.elapsed / ZOOM_DURATION_SECONDS).clamp(0.0, 1.0);
         let eased = t * t * (3.0 - 2.0 * t); // smoothstep
 
-        // Once the zoom-in reaches its peak (t == 1.0), don't just hold
-        // still there — breathe around it forever, so the tunnel effect
-        // stays visibly alive for however long the infinite flight runs.
-        // `breath` is 0 at the start of the zoom (no breathing yet, so the
-        // initial zoom-in isn't disturbed) and ramps up to oscillate
-        // between -1 and 1 once the zoom finishes.
-        let breath_phase = (zoom.elapsed - ZOOM_DURATION_SECONDS).max(0.0) / BREATHING_PERIOD_SECONDS;
-        let breath = eased * ops::sin(breath_phase * TAU);
-
         if let Projection::Perspective(perspective) = &mut *projection {
-            let fov_degrees = FOV_START_DEGREES + eased * (FOV_END_DEGREES - FOV_START_DEGREES)
-                + breath * BREATHING_FOV_AMPLITUDE_DEGREES;
+            let fov_degrees = FOV_START_DEGREES + eased * (FOV_END_DEGREES - FOV_START_DEGREES);
             perspective.fov = fov_degrees.to_radians();
         }
 
-        chromatic.intensity = (eased * 0.03 + breath * 0.012).max(0.0);
+        chromatic.intensity = eased * 0.03;
         chromatic.max_samples = 8 + (eased * 24.0) as u32;
 
-        vignette.intensity = (eased * 0.35 + breath * 0.08).clamp(0.0, 1.0);
+        vignette.intensity = eased * 0.35;
 
         // Capped low: at the old 0.12, combined with the narrow end FOV,
         // the barrel warp bent building edges into visible curves instead
         // of reading as a subtle lens effect.
-        lens.intensity = (eased * 0.04 + breath * 0.015).max(0.0);
+        lens.intensity = eased * 0.04;
     }
 }

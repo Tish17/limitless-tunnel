@@ -66,9 +66,10 @@ const FOV_START_DEGREES: f32 = 140.0;
 /// without the extreme end of the curve.
 const FOV_END_DEGREES: f32 = 10.0;
 
-/// How long the FOV takes to go from `FOV_START_DEGREES` to
-/// `FOV_END_DEGREES`, in seconds. The FOV changes at a constant rate
-/// (degrees per second) over this window, then holds at `FOV_END_DEGREES`.
+/// How long one leg of the FOV ping-pong (either `FOV_START_DEGREES` to
+/// `FOV_END_DEGREES`, or back) takes, in seconds. The FOV changes at a
+/// constant rate (degrees per second) throughout, reversing direction at
+/// each end forever instead of holding once it arrives.
 const FOV_ZOOM_DURATION_SECONDS: f32 = 5.0;
 
 /// Z position of the road centerline (pre-scale), on the street's original
@@ -231,9 +232,13 @@ fn zoom_camera(
         let t = (zoom.elapsed / ZOOM_DURATION_SECONDS).clamp(0.0, 1.0);
         let eased = t * t * (3.0 - 2.0 * t); // smoothstep
 
-        // FOV changes at a constant rate (not eased) until it reaches
-        // FOV_END_DEGREES, then holds there.
-        let fov_t = (zoom.elapsed / FOV_ZOOM_DURATION_SECONDS).clamp(0.0, 1.0);
+        // FOV changes at a constant rate (not eased), ping-ponging forever
+        // between FOV_START_DEGREES and FOV_END_DEGREES instead of holding
+        // once it arrives at either end. `phase` sweeps 0..2 every full
+        // round trip; the first half (0..1) is the way in, the second half
+        // (1..2) mirrors back the way out.
+        let phase = (zoom.elapsed / FOV_ZOOM_DURATION_SECONDS) % 2.0;
+        let fov_t = if phase <= 1.0 { phase } else { 2.0 - phase };
         if let Projection::Perspective(perspective) = &mut *projection {
             let fov_degrees = FOV_START_DEGREES + fov_t * (FOV_END_DEGREES - FOV_START_DEGREES);
             perspective.fov = fov_degrees.to_radians();

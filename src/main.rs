@@ -37,7 +37,7 @@ const STREET_TILE_WIDTH: f32 = 55800.0 * SCENE_SCALE;
 /// width of ~558 units, a radius of 3 (≈1674 units ahead) comfortably covers
 /// the farthest visible distance even at the narrowest zoomed-in FOV, with
 /// margin so a new tile is always ready before it would otherwise pop in.
-const LOADED_TILE_RADIUS: i64 = 3;
+const LOADED_TILE_RADIUS: i64 = 10;
 
 /// Starting forward speed along the street (V0 in `V(t) = V0 * e^(a*t)`),
 /// in world units (meters) per second.
@@ -62,7 +62,7 @@ const ZOOM_DURATION_SECONDS: f32 = 5.0;
 /// what exposes Bevy's default clear color (a plain dark gray) with no sky
 /// or fog to hide it. 100° keeps a dramatic wide-angle opening shot without
 /// immediately looking over the rooftops.
-const FOV_MAX_DEGREES: f32 = 100.0;
+const FOV_MAX_DEGREES: f32 = 150.0;
 
 /// Field of view as t→∞ (`FOVmin` in the formula above), in degrees —
 /// narrower reads as "zoomed in".
@@ -71,7 +71,7 @@ const FOV_MAX_DEGREES: f32 = 100.0;
 /// chromatic aberration made the buildings warp and fringe so hard the shot
 /// read as broken rather than intense. 40° keeps a strong "zoomed in" push
 /// without the extreme end of the curve.
-const FOV_MIN_DEGREES: f32 = 40.0;
+const FOV_MIN_DEGREES: f32 = 10.0;
 
 /// Decay rate (`k` in `FOV(t) = FOVmin + (FOVmax - FOVmin) * e^(-k*t)`), per
 /// second. Larger values reach `FOVmin` faster.

@@ -63,13 +63,6 @@ const FOV_START_DEGREES: f32 = 100.0;
 /// without the extreme end of the curve.
 const FOV_END_DEGREES: f32 = 12.0;
 
-/// Night-sky color used for both the background clear color and the fog
-/// the camera fades into. Bevy's default clear color is a flat engine gray
-/// with no relation to the scene; using the same dark color for both means
-/// the horizon — wherever the view looks out over the rooftops — blends
-/// smoothly into "night sky" instead of exposing a visible gray wedge.
-const SKY_COLOR: Color = Color::srgb(0.02, 0.02, 0.05);
-
 /// Z position of the road centerline (pre-scale), on the street's original
 /// tile (tile index 0). Every tile repeats this same local layout, so a
 /// tile's centerline in world space is always this plus its X offset.
@@ -116,12 +109,6 @@ fn setup(
     asset_server: Res<AssetServer>,
     mut tiles: ResMut<LoadedTiles>,
 ) {
-    // Match the window's clear color to the fog color below so that any
-    // view angle that looks out past the fog's far distance (e.g. before the
-    // first tiles have finished streaming in) fades into the same "night
-    // sky" instead of Bevy's flat default gray.
-    commands.insert_resource(ClearColor(SKY_COLOR));
-
     // The camera starts at the beginning of tile 0's street and flies down
     // +X forever; `stream_tiles` keeps tiles loaded around wherever it ends
     // up. Z sits on the road centerline between the two lamp rows
@@ -137,18 +124,6 @@ fn setup(
             fov: FOV_START_DEGREES.to_radians(),
             ..default()
         }),
-        // Fades buildings into `SKY_COLOR` well before the far plane, so
-        // wherever the view looks out above the rooftops (unavoidable at
-        // any FOV, since the buildings aren't infinitely tall) it blends
-        // into fog instead of showing a hard edge where geometry stops.
-        DistanceFog {
-            color: SKY_COLOR,
-            falloff: FogFalloff::Linear {
-                start: 60.0,
-                end: 250.0,
-            },
-            ..default()
-        },
         ChromaticAberration::default(),
         Vignette::default(),
         LensDistortion::default(),

@@ -70,7 +70,7 @@ const FOV_END_DEGREES: f32 = 10.0;
 /// `FOV_END_DEGREES`, or back) takes, in seconds. The FOV changes at a
 /// constant rate (degrees per second) throughout, reversing direction at
 /// each end forever instead of holding once it arrives.
-const FOV_ZOOM_DURATION_SECONDS: f32 = 5.0;
+const FOV_ZOOM_DURATION_SECONDS: f32 = 3.0;
 
 /// Z position of the road centerline (pre-scale), on the street's original
 /// tile (tile index 0). Every tile repeats this same local layout, so a

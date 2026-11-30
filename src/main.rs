@@ -56,7 +56,19 @@ const ZOOM_DURATION_SECONDS: f32 = 5.0;
 const FOV_START_DEGREES: f32 = 100.0;
 
 /// Field of view at the end of the shot, in degrees — narrower reads as "zoomed in".
-const FOV_END_DEGREES: f32 = 1.0;
+///
+/// 1° (near-telescopic) combined with full-strength lens distortion and
+/// chromatic aberration made the buildings warp and fringe so hard the shot
+/// read as broken rather than intense. 12° keeps a strong "zoomed in" push
+/// without the extreme end of the curve.
+const FOV_END_DEGREES: f32 = 12.0;
+
+/// Night-sky color used for both the background clear color and the fog
+/// the camera fades into. Bevy's default clear color is a flat engine gray
+/// with no relation to the scene; using the same dark color for both means
+/// the horizon — wherever the view looks out over the rooftops — blends
+/// smoothly into "night sky" instead of exposing a visible gray wedge.
+const SKY_COLOR: Color = Color::srgb(0.02, 0.02, 0.05);
 
 /// Z position of the road centerline (pre-scale), on the street's original
 /// tile (tile index 0). Every tile repeats this same local layout, so a
@@ -99,7 +111,17 @@ struct StreetTile;
 #[derive(Resource, Default)]
 struct LoadedTiles(BTreeMap<i64, Entity>);
 
-fn setup(mut commands: Commands, asset_server: Res<AssetServer>, mut tiles: ResMut<LoadedTiles>) {
+fn setup(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    mut tiles: ResMut<LoadedTiles>,
+) {
+    // Match the window's clear color to the fog color below so that any
+    // view angle that looks out past the fog's far distance (e.g. before the
+    // first tiles have finished streaming in) fades into the same "night
+    // sky" instead of Bevy's flat default gray.
+    commands.insert_resource(ClearColor(SKY_COLOR));
+
     // The camera starts at the beginning of tile 0's street and flies down
     // +X forever; `stream_tiles` keeps tiles loaded around wherever it ends
     // up. Z sits on the road centerline between the two lamp rows
@@ -115,6 +137,18 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>, mut tiles: ResM
             fov: FOV_START_DEGREES.to_radians(),
             ..default()
         }),
+        // Fades buildings into `SKY_COLOR` well before the far plane, so
+        // wherever the view looks out above the rooftops (unavoidable at
+        // any FOV, since the buildings aren't infinitely tall) it blends
+        // into fog instead of showing a hard edge where geometry stops.
+        DistanceFog {
+            color: SKY_COLOR,
+            falloff: FogFalloff::Linear {
+                start: 60.0,
+                end: 250.0,
+            },
+            ..default()
+        },
         ChromaticAberration::default(),
         Vignette::default(),
         LensDistortion::default(),
@@ -219,11 +253,14 @@ fn zoom_camera(
             perspective.fov = fov_degrees.to_radians();
         }
 
-        chromatic.intensity = eased * 0.06;
+        chromatic.intensity = eased * 0.03;
         chromatic.max_samples = 8 + (eased * 24.0) as u32;
 
         vignette.intensity = eased * 0.35;
 
-        lens.intensity = eased * 0.12;
+        // Capped low: at the old 0.12, combined with the narrow end FOV,
+        // the barrel warp bent building edges into visible curves instead
+        // of reading as a subtle lens effect.
+        lens.intensity = eased * 0.04;
     }
 }

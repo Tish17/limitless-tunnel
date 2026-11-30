@@ -1,17 +1,24 @@
-//! "Limitless" tunnel-vision shot: the camera holds still on the street while
-//! its field of view gradually narrows (a crash zoom), with chromatic
-//! aberration / vignette / lens distortion / motion blur ramping up alongside
-//! it to mimic the NZT-48 effect from the movie.
+//! "Limitless" tunnel-vision shot: the camera flies forever down an
+//! infinitely-tiled street while its field of view gradually narrows (a
+//! crash zoom), with chromatic aberration / vignette / lens distortion /
+//! motion blur ramping up alongside it to mimic the NZT-48 effect from the
+//! movie.
+//!
+//! The street geometry itself is finite (one glTF scene), so "infinite" is
+//! achieved by chunk streaming: only a handful of tile copies ever exist at
+//! once. As the camera's X position crosses into a new tile, the farthest
+//! trailing tile is despawned and a new one is spawned ahead, keeping memory
+//! and draw calls bounded no matter how long the flight runs.
 
 use bevy::{
     camera::Hdr,
-    math::cubic_splines::CubicCardinalSpline,
     post_process::{
         effect_stack::{ChromaticAberration, LensDistortion, Vignette},
         motion_blur::MotionBlur,
     },
     prelude::*,
 };
+use std::collections::BTreeMap;
 
 /// Scale factor applied to the raw glTF scene. The source model's units put
 /// the street roughly 60_000 units across, so we shrink it down to a
@@ -19,13 +26,20 @@ use bevy::{
 const SCENE_SCALE: f32 = 1.0 / 100.0;
 
 /// Width of the scene's mesh bounding box along X, in raw glTF units
-/// (measured from accessor min/max: -38600.0..17200.0). Offsetting repeated
-/// copies of the scene by exactly this width tiles them edge-to-edge along
-/// the street with no gap or overlap, extending how far it runs.
-const STREET_TILE_WIDTH: f32 = 55800.0;
+/// (measured from accessor min/max: -38600.0..17200.0), scaled down to
+/// world units. Offsetting repeated copies of the scene by exactly this
+/// width tiles them edge-to-edge along the street with no gap or overlap.
+const STREET_TILE_WIDTH: f32 = 55800.0 * SCENE_SCALE;
 
-/// How many copies of the street to place end-to-end, including the original.
-const STREET_TILE_COUNT: u32 = 4;
+/// How many tiles are kept loaded ahead of and behind the camera's current
+/// tile. With the default perspective far plane (1000 units) and a tile
+/// width of ~558 units, a radius of 3 (≈1674 units ahead) comfortably covers
+/// the farthest visible distance even at the narrowest zoomed-in FOV, with
+/// margin so a new tile is always ready before it would otherwise pop in.
+const LOADED_TILE_RADIUS: i64 = 3;
+
+/// Forward speed along the street, in world units (meters) per second.
+const FLIGHT_SPEED: f32 = 20.0;
 
 /// How long the zoom takes to go from its starting to its ending FOV, in seconds.
 const ZOOM_DURATION_SECONDS: f32 = 5.0;
@@ -36,61 +50,59 @@ const FOV_START_DEGREES: f32 = 130.0;
 /// Field of view at the end of the shot, in degrees — narrower reads as "zoomed in".
 const FOV_END_DEGREES: f32 = 1.0;
 
+/// Z position of the road centerline (pre-scale), on the street's original
+/// tile (tile index 0). Every tile repeats this same local layout, so a
+/// tile's centerline in world space is always this plus its X offset.
+const ROAD_CENTER_Z: f32 = -7150.0 * SCENE_SCALE;
+
+/// Rider's eye height above the road surface, in world units.
+const CAMERA_HEIGHT: f32 = 170.0 * SCENE_SCALE;
+
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .insert_resource(LoadedTiles::default())
         .add_systems(Startup, setup)
-        .add_systems(Update, zoom_camera)
+        .add_systems(Update, (fly_camera, zoom_camera, stream_tiles))
         .run();
 }
 
-/// State for the zoom animation. The camera itself doesn't move; this just
-/// tracks how far into the zoom we are.
+/// State for the zoom animation.
 #[derive(Component, Default)]
 struct ZoomState {
     elapsed: f32,
 }
 
-fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
-    // Control points tracing the street, in scene-local units (pre-scale).
-    // X positions come from the StreetLamp2..9 nodes baked into the glTF scene
-    // graph (world-space, sorted along the street). Z sits on the road
-    // centerline between the two lamp rows (z=-7900 and z=-6401), Y is a
-    // rider's eye height above the road surface (~1.7m once scaled).
-    //
-    // StreetLamp3 (x=-18800.0) and StreetLamp7 (x=-17835.6) stand almost
-    // directly across the road from each other, barely 964 units apart on X.
-    // Feeding both into the Catmull-Rom spline next to neighboring points
-    // 7000+ units away makes the curve overshoot and briefly reverse on X,
-    // which is what flips buildings from one side of the screen to the
-    // other mid-flight. Merging them into their midpoint keeps the path
-    // monotonic along the street.
-    let control_points = vec![
-        Vec3::new(-34950.0, 170.0, -7150.0),
-        Vec3::new(-31808.14, 170.0, -7150.0),
-        Vec3::new(-25983.96, 170.0, -7150.0),
-        Vec3::new(-18317.8, 170.0, -7150.0),
-        Vec3::new(-4794.79, 170.0, -7150.0),
-        Vec3::new(2913.36, 170.0, -7150.0),
-        Vec3::new(5864.18, 170.0, -7150.0),
-    ]
-    .into_iter()
-    .map(|p| p * SCENE_SCALE)
-    .collect::<Vec<_>>();
+/// Marker for the camera that flies down the street, so `stream_tiles` can
+/// find its position without needing to also match `ZoomState`.
+#[derive(Component)]
+struct FlightCamera;
 
-    let curve = CubicCardinalSpline::new_catmull_rom(control_points)
-        .to_curve()
-        .expect("need at least 4 control points to build a curve");
+/// Marker for a spawned copy of the street scene. Despawning this entity
+/// despawns the whole tile, since the loaded glTF scene spawns as its
+/// children. Which tile slot it occupies is tracked by [`LoadedTiles`]'s key,
+/// not stored here.
+#[derive(Component)]
+struct StreetTile;
 
-    // Plant the camera at the start of the street, looking down it, and
-    // leave it there — the shot is a static zoom, not a flythrough.
-    let start = curve.position(0.0);
-    let look_at = curve.position(0.2);
+/// Tracks which tile indices currently have a spawned [`StreetTile`], keyed
+/// by index, so `stream_tiles` can diff "should be loaded" against "is
+/// loaded" without re-scanning every tile entity each frame.
+#[derive(Resource, Default)]
+struct LoadedTiles(BTreeMap<i64, Entity>);
+
+fn setup(mut commands: Commands, asset_server: Res<AssetServer>, mut tiles: ResMut<LoadedTiles>) {
+    // The camera starts at the beginning of tile 0's street and flies down
+    // +X forever; `stream_tiles` keeps tiles loaded around wherever it ends
+    // up. Z sits on the road centerline between the two lamp rows
+    // (z=-7900 and z=-6401 pre-scale), Y is a rider's eye height above the
+    // road surface.
+    let start = Vec3::new(-34950.0 * SCENE_SCALE, CAMERA_HEIGHT, ROAD_CENTER_Z);
 
     commands.spawn((
         Camera3d::default(),
         Hdr,
-        Transform::from_translation(start).looking_at(look_at, Vec3::Y),
+        Transform::from_translation(start).looking_to(Vec3::X, Vec3::Y),
         Projection::Perspective(PerspectiveProjection {
             fov: FOV_START_DEGREES.to_radians(),
             ..default()
@@ -103,18 +115,11 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
             samples: 2,
         },
         ZoomState::default(),
+        FlightCamera,
     ));
 
-    // Tile copies of the street end-to-end along X to extend how far it runs.
-    // Each copy is offset by the scene's own width, so the far edge of one
-    // copy lines up with the near edge of the next (no gap or overlap).
-    for i in 0..STREET_TILE_COUNT {
-        let offset_x = i as f32 * STREET_TILE_WIDTH * SCENE_SCALE;
-        commands.spawn((
-            WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset("model.glb"))),
-            Transform::from_translation(Vec3::new(offset_x, 0.0, 0.0))
-                .with_scale(Vec3::splat(SCENE_SCALE)),
-        ));
+    for index in -LOADED_TILE_RADIUS..=LOADED_TILE_RADIUS {
+        spawn_tile(&mut commands, &asset_server, &mut tiles, index);
     }
 
     commands.spawn((
@@ -125,6 +130,65 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
         },
         Transform::default().looking_to(Vec3::new(-0.4, -0.8, -0.3), Vec3::Y),
     ));
+}
+
+/// Spawns the tile at the given index (its glTF copy is offset by
+/// `index * STREET_TILE_WIDTH` along X) and records it in `tiles`.
+fn spawn_tile(
+    commands: &mut Commands,
+    asset_server: &AssetServer,
+    tiles: &mut LoadedTiles,
+    index: i64,
+) {
+    let offset_x = index as f32 * STREET_TILE_WIDTH;
+    let entity = commands
+        .spawn((
+            WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset("model.glb"))),
+            Transform::from_translation(Vec3::new(offset_x, 0.0, 0.0))
+                .with_scale(Vec3::splat(SCENE_SCALE)),
+            StreetTile,
+        ))
+        .id();
+    tiles.0.insert(index, entity);
+}
+
+/// Flies the camera forever down +X at a constant speed.
+fn fly_camera(time: Res<Time>, mut camera: Single<&mut Transform, With<FlightCamera>>) {
+    camera.translation.x += FLIGHT_SPEED * time.delta_secs();
+}
+
+/// Chunk streaming: keeps exactly the tiles within [`LOADED_TILE_RADIUS`] of
+/// the camera's current tile loaded, spawning new ones ahead and despawning
+/// ones left behind as the camera crosses tile boundaries. This is what lets
+/// the flight run forever without the loaded geometry (or draw calls) ever
+/// growing — at most `2 * LOADED_TILE_RADIUS + 1` tiles exist at once.
+fn stream_tiles(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    mut tiles: ResMut<LoadedTiles>,
+    camera: Single<&Transform, With<FlightCamera>>,
+) {
+    let current_index = (camera.translation.x / STREET_TILE_WIDTH).floor() as i64;
+    let wanted_min = current_index - LOADED_TILE_RADIUS;
+    let wanted_max = current_index + LOADED_TILE_RADIUS;
+
+    for index in wanted_min..=wanted_max {
+        if !tiles.0.contains_key(&index) {
+            spawn_tile(&mut commands, &asset_server, &mut tiles, index);
+        }
+    }
+
+    let stale: Vec<i64> = tiles
+        .0
+        .keys()
+        .copied()
+        .filter(|index| *index < wanted_min || *index > wanted_max)
+        .collect();
+    for index in stale {
+        if let Some(entity) = tiles.0.remove(&index) {
+            commands.entity(entity).despawn();
+        }
+    }
 }
 
 fn zoom_camera(

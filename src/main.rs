@@ -12,7 +12,6 @@
 
 use bevy::{
     camera::Hdr,
-    math::ops,
     post_process::{
         effect_stack::{ChromaticAberration, LensDistortion, Vignette},
         motion_blur::MotionBlur,
@@ -39,21 +38,15 @@ const STREET_TILE_WIDTH: f32 = 55800.0 * SCENE_SCALE;
 /// margin so a new tile is always ready before it would otherwise pop in.
 const LOADED_TILE_RADIUS: i64 = 10;
 
-/// Starting forward speed along the street (V0 in `V(t) = V0 * e^(a*t)`),
-/// in world units (meters) per second.
-const FLIGHT_BASE_SPEED: f32 = 2.0;
-
-/// Exponential growth rate (a in `V(t) = V0 * e^(a*t)`), per second. Speed
-/// multiplies by `e^a ≈ 1.42` every second of flight.
-const FLIGHT_GROWTH_RATE: f32 = 0.35;
+/// Forward speed along the street, in world units (meters) per second.
+/// Constant — the camera no longer accelerates over time.
+const FLIGHT_SPEED: f32 = 20.0;
 
 /// How long the post-process intensities (chromatic aberration, vignette,
-/// lens distortion) take to ramp up to their peak, in seconds. FOV itself no
-/// longer uses this — see `FOV_DECAY_RATE` below.
+/// lens distortion) take to ramp up to their peak, in seconds.
 const ZOOM_DURATION_SECONDS: f32 = 5.0;
 
-/// Field of view at t=0 (`FOVmax` in `FOV(t) = FOVmin + (FOVmax - FOVmin) * e^(-k*t)`),
-/// in degrees.
+/// Field of view at the start of the shot, in degrees.
 ///
 /// Buildings in this scene are only ~32 world units tall. At a wide value
 /// like 130° (a 65° half-angle), the view cone clears their rooftops by
@@ -62,20 +55,21 @@ const ZOOM_DURATION_SECONDS: f32 = 5.0;
 /// what exposes Bevy's default clear color (a plain dark gray) with no sky
 /// or fog to hide it. 100° keeps a dramatic wide-angle opening shot without
 /// immediately looking over the rooftops.
-const FOV_MAX_DEGREES: f32 = 150.0;
+const FOV_START_DEGREES: f32 = 100.0;
 
-/// Field of view as t→∞ (`FOVmin` in the formula above), in degrees —
-/// narrower reads as "zoomed in".
+/// Field of view once the zoom-in finishes, in degrees — narrower reads as
+/// "zoomed in".
 ///
 /// 1° (near-telescopic) combined with full-strength lens distortion and
 /// chromatic aberration made the buildings warp and fringe so hard the shot
-/// read as broken rather than intense. 40° keeps a strong "zoomed in" push
+/// read as broken rather than intense. 12° keeps a strong "zoomed in" push
 /// without the extreme end of the curve.
-const FOV_MIN_DEGREES: f32 = 10.0;
+const FOV_END_DEGREES: f32 = 12.0;
 
-/// Decay rate (`k` in `FOV(t) = FOVmin + (FOVmax - FOVmin) * e^(-k*t)`), per
-/// second. Larger values reach `FOVmin` faster.
-const FOV_DECAY_RATE: f32 = 0.5;
+/// How long the FOV takes to go from `FOV_START_DEGREES` to
+/// `FOV_END_DEGREES`, in seconds. The FOV changes at a constant rate
+/// (degrees per second) over this window, then holds at `FOV_END_DEGREES`.
+const FOV_ZOOM_DURATION_SECONDS: f32 = 5.0;
 
 /// Z position of the road centerline (pre-scale), on the street's original
 /// tile (tile index 0). Every tile repeats this same local layout, so a
@@ -135,7 +129,7 @@ fn setup(
         Hdr,
         Transform::from_translation(start).looking_to(Vec3::X, Vec3::Y),
         Projection::Perspective(PerspectiveProjection {
-            fov: FOV_MAX_DEGREES.to_radians(),
+            fov: FOV_START_DEGREES.to_radians(),
             ..default()
         }),
         ChromaticAberration::default(),
@@ -183,12 +177,9 @@ fn spawn_tile(
     tiles.0.insert(index, entity);
 }
 
-/// Flies the camera forever down +X, with speed growing exponentially over
-/// time per `V(t) = V0 * e^(a*t)` (`t` is seconds since app start, since the
-/// camera starts flying immediately at startup).
+/// Flies the camera forever down +X at a constant speed.
 fn fly_camera(time: Res<Time>, mut camera: Single<&mut Transform, With<FlightCamera>>) {
-    let speed = FLIGHT_BASE_SPEED * ops::exp(FLIGHT_GROWTH_RATE * time.elapsed_secs());
-    camera.translation.x += speed * time.delta_secs();
+    camera.translation.x += FLIGHT_SPEED * time.delta_secs();
 }
 
 /// Chunk streaming: keeps exactly the tiles within [`LOADED_TILE_RADIUS`] of
@@ -240,9 +231,11 @@ fn zoom_camera(
         let t = (zoom.elapsed / ZOOM_DURATION_SECONDS).clamp(0.0, 1.0);
         let eased = t * t * (3.0 - 2.0 * t); // smoothstep
 
+        // FOV changes at a constant rate (not eased) until it reaches
+        // FOV_END_DEGREES, then holds there.
+        let fov_t = (zoom.elapsed / FOV_ZOOM_DURATION_SECONDS).clamp(0.0, 1.0);
         if let Projection::Perspective(perspective) = &mut *projection {
-            let fov_degrees = FOV_MIN_DEGREES
-                + (FOV_MAX_DEGREES - FOV_MIN_DEGREES) * ops::exp(-FOV_DECAY_RATE * zoom.elapsed);
+            let fov_degrees = FOV_START_DEGREES + fov_t * (FOV_END_DEGREES - FOV_START_DEGREES);
             perspective.fov = fov_degrees.to_radians();
         }
 

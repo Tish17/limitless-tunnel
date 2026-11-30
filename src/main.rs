@@ -12,6 +12,7 @@
 
 use bevy::{
     camera::Hdr,
+    math::ops,
     post_process::{
         effect_stack::{ChromaticAberration, LensDistortion, Vignette},
         motion_blur::MotionBlur,
@@ -38,8 +39,13 @@ const STREET_TILE_WIDTH: f32 = 55800.0 * SCENE_SCALE;
 /// margin so a new tile is always ready before it would otherwise pop in.
 const LOADED_TILE_RADIUS: i64 = 3;
 
-/// Forward speed along the street, in world units (meters) per second.
-const FLIGHT_SPEED: f32 = 20.0;
+/// Starting forward speed along the street (V0 in `V(t) = V0 * e^(a*t)`),
+/// in world units (meters) per second.
+const FLIGHT_BASE_SPEED: f32 = 2.0;
+
+/// Exponential growth rate (a in `V(t) = V0 * e^(a*t)`), per second. Speed
+/// multiplies by `e^a ≈ 1.42` every second of flight.
+const FLIGHT_GROWTH_RATE: f32 = 0.35;
 
 /// How long the zoom takes to go from its starting to its ending FOV, in seconds.
 const ZOOM_DURATION_SECONDS: f32 = 5.0;
@@ -169,9 +175,12 @@ fn spawn_tile(
     tiles.0.insert(index, entity);
 }
 
-/// Flies the camera forever down +X at a constant speed.
+/// Flies the camera forever down +X, with speed growing exponentially over
+/// time per `V(t) = V0 * e^(a*t)` (`t` is seconds since app start, since the
+/// camera starts flying immediately at startup).
 fn fly_camera(time: Res<Time>, mut camera: Single<&mut Transform, With<FlightCamera>>) {
-    camera.translation.x += FLIGHT_SPEED * time.delta_secs();
+    let speed = FLIGHT_BASE_SPEED * ops::exp(FLIGHT_GROWTH_RATE * time.elapsed_secs());
+    camera.translation.x += speed * time.delta_secs();
 }
 
 /// Chunk streaming: keeps exactly the tiles within [`LOADED_TILE_RADIUS`] of

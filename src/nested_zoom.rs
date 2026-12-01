@@ -40,7 +40,6 @@ use std::collections::VecDeque;
 
 use bevy::{
     asset::RenderAssetUsages,
-    camera::primitives::MeshAabb,
     math::Affine3A,
     mesh::{Indices, MeshVertexAttributeId, PrimitiveTopology, VertexAttributeValues},
     prelude::*,
@@ -384,23 +383,30 @@ fn build_blocks(
     );
 }
 
-/// Bounds of a mesh after `to_world`, from its local AABB corners.
+/// Exact bounds of a mesh after `to_world`, over the vertices its triangles
+/// actually use. A clipped mesh keeps every vertex of the original and only
+/// drops triangles (see [`clip_mesh_to_slab`]), so its vertex buffer still
+/// spans the whole uncut mesh.
 fn world_aabb(mesh: &Mesh, to_world: &Affine3A) -> Option<(Vec3, Vec3)> {
-    let aabb = mesh.compute_aabb()?;
-    let (center, half) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
+    let Ok(VertexAttributeValues::Float32x3(positions)) =
+        mesh.try_attribute(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return None;
+    };
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
-    for i in 0..8 {
-        let sign = Vec3::new(
-            if i & 1 == 0 { -1.0 } else { 1.0 },
-            if i & 2 == 0 { -1.0 } else { 1.0 },
-            if i & 4 == 0 { -1.0 } else { 1.0 },
-        );
-        let corner = to_world.transform_point3(center + half * sign);
-        min = min.min(corner);
-        max = max.max(corner);
+    let mut include = |index: usize| {
+        if let Some(p) = positions.get(index) {
+            let p = to_world.transform_point3(Vec3::from_array(*p));
+            min = min.min(p);
+            max = max.max(p);
+        }
+    };
+    match mesh.try_indices_option().ok()? {
+        Some(indices) => indices.iter().for_each(&mut include),
+        None => (0..positions.len()).for_each(&mut include),
     }
-    Some((min, max))
+    (min.x <= max.x).then_some((min, max))
 }
 
 /// Advances the zoom, keeps the chain of levels covering everything from the

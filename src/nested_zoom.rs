@@ -75,6 +75,16 @@ const INTERSECTIONS_X: [f32; 5] = [-38400.0, -29600.0, -15200.0, -8000.0, -800.0
 /// `-8050..-6250`.
 const ROAD_CENTER_Z: f32 = -7150.0;
 
+/// Z of the left curb line (raw units). The street model is one-sided: every
+/// building stands beyond this line, on the camera's left, while the right
+/// side only has a sidewalk with poles and traffic lights. Everything beyond
+/// it is copied over to the right side, turned around (see [`build_blocks`]).
+const FAR_SIDE_Z: f32 = -8050.0;
+
+/// Parts deeper than this across the street (raw units) are not copied: that
+/// is the ground the whole model stands on, which already covers both sides.
+const MAX_COPIED_DEPTH: f32 = 6000.0;
+
 /// Eye height above the road surface, in meters.
 const CAMERA_HEIGHT: f32 = 1.7;
 
@@ -268,7 +278,8 @@ fn build_blocks(
         let length_m = f64::from((end - start) * SCENE_SCALE);
         let view_distance = length_m / (LEVEL_ZOOM - 1.0);
 
-        let mut parts = Vec::new();
+        // This block's meshes, with their bounds in model space (raw units).
+        let mut candidates = Vec::new();
         for (mesh_handle, material, affine) in &found {
             let mesh = meshes.get(mesh_handle).expect("checked above");
             let Some((min, max)) = world_aabb(mesh, affine) else {
@@ -291,7 +302,40 @@ fn build_blocks(
                 }
                 (mesh_handle.clone(), min, max)
             };
+            candidates.push((mesh_handle, material.clone(), *affine, min, max));
+        }
 
+        // The right side of the street is empty in the model, so it gets a
+        // copy of the left one, turned 180° about a vertical axis on the road's
+        // centerline. Turning instead of mirroring keeps signs readable, and
+        // the buildings still face the road. Along the street the copy is
+        // turned about the middle of the left side's built-up stretch, so it
+        // stays clear of the cross street at the start of the block.
+        let far_side: Vec<_> = candidates
+            .iter()
+            .filter(|(_, _, _, min, max)| {
+                (min.z + max.z) * 0.5 < FAR_SIDE_Z && max.z - min.z < MAX_COPIED_DEPTH
+            })
+            .cloned()
+            .collect();
+        let built_up = far_side.iter().fold(
+            (f32::INFINITY, f32::NEG_INFINITY),
+            |(lo, hi), (_, _, _, min, max)| (lo.min(min.x), hi.max(max.x)),
+        );
+        if built_up.0 < built_up.1 {
+            let pivot = Vec3::new((built_up.0 + built_up.1) * 0.5, 0.0, ROAD_CENTER_Z);
+            let turn = Affine3A::from_translation(pivot)
+                * Affine3A::from_rotation_y(std::f32::consts::PI)
+                * Affine3A::from_translation(-pivot);
+            for (mesh_handle, material, affine, min, max) in far_side {
+                let turned_min = Vec3::new(2.0 * pivot.x - max.x, min.y, 2.0 * pivot.z - max.z);
+                let turned_max = Vec3::new(2.0 * pivot.x - min.x, max.y, 2.0 * pivot.z - min.z);
+                candidates.push((mesh_handle, material, turn * affine, turned_min, turned_max));
+            }
+        }
+
+        let mut parts = Vec::new();
+        for (mesh_handle, material, affine, min, max) in candidates {
             // Depth of the part's center when the level starts at depth 1;
             // it scales with the level's start depth, while the part's
             // width and height do not. Its size on screen comes from that
@@ -308,8 +352,8 @@ fn build_blocks(
 
             parts.push(Part {
                 mesh: mesh_handle,
-                material: material.clone(),
-                transform: Transform::from_matrix(Mat4::from(to_meters * *affine)),
+                material,
+                transform: Transform::from_matrix(Mat4::from(to_meters * affine)),
                 max_log_depth,
             });
         }

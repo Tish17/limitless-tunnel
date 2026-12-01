@@ -1,82 +1,94 @@
-//! "Limitless" tunnel-vision flythrough: camera races along a spline through
-//! the street scene while chromatic aberration / vignette / lens distortion /
-//! motion blur ramp up to mimic the NZT-48 effect from the movie.
+//! "Limitless" endless-zoom shot: the camera stands still while the street
+//! pushes towards it forever (see [`nested_zoom`]), with chromatic aberration
+//! / vignette / lens distortion / motion blur ramping up to mimic the NZT-48
+//! effect from the movie.
+
+mod nested_zoom;
 
 use bevy::{
+    asset::RenderAssetUsages,
     camera::Hdr,
-    math::cubic_splines::{CubicCardinalSpline, CubicCurve},
+    light::{CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver},
+    pbr::{DistanceFog, FogFalloff},
     post_process::{
         effect_stack::{ChromaticAberration, LensDistortion, Vignette},
         motion_blur::MotionBlur,
     },
     prelude::*,
 };
+use nested_zoom::{NestedZoom, NestedZoomPlugin};
 
-/// Scale factor applied to the raw glTF scene. The source model's units put
-/// the street roughly 60_000 units across, so we shrink it down to a
-/// human-ish scale (meters) for the camera speed/FOV values below to make sense.
-const SCENE_SCALE: f32 = 1.0 / 100.0;
-
-/// How long the initial ramp-in takes before the flythrough settles into its
-/// constant cruise speed, in seconds. The movie's shot reads as a steady,
-/// near-constant push forward rather than a continuously-accelerating one.
+/// How long the lens effects take to ramp in once the street is on screen,
+/// in seconds. The zoom itself runs at a constant rate from the first frame.
 const RAMP_UP_SECONDS: f32 = 1.5;
+
+/// Vertical field of view. It stays fixed: all apparent motion comes from the
+/// nested zoom, so changing the FOV would break the constant zoom speed.
+const CAMERA_FOV_DEGREES: f32 = 55.0;
+
+/// Haze the street dissolves into towards the vanishing point. The fog, the
+/// sky at the horizon, and the clear color all use it, so there is no seam
+/// anywhere between geometry and sky.
+const HAZE_COLOR: Color = Color::srgb(0.85, 0.80, 0.70);
+const SKY_ZENITH_COLOR: Color = Color::srgb(0.42, 0.56, 0.78);
+const SUN_GLOW_COLOR: Color = Color::srgba(1.0, 0.86, 0.6, 0.5);
+
+/// Fog density as a fraction of the distance to the vanishing point: with
+/// squared-exponential falloff, `density · depth = 1.9` leaves about 3% of
+/// the scene visible at the vanishing point and hides the levels that have
+/// shrunk to a few pixels, while the nearest levels stay crisp.
+const FOG_DENSITY_AT_DEPTH: f32 = 1.9;
+
+/// Ground color of the endless plane under the street. The street model's
+/// own ground only covers its city block; this catches the view past its
+/// edges and through the slivers between levels.
+const FILL_GROUND_COLOR: Color = Color::srgb(0.55, 0.55, 0.53);
+/// How far below the street's ground the fill plane sits, in meters.
+const FILL_GROUND_DEPTH: f32 = 0.03;
+
+const SKY_RADIUS: f32 = 9000.0;
 
 fn main() {
     App::new()
-        .add_plugins(DefaultPlugins)
+        .add_plugins((DefaultPlugins, NestedZoomPlugin))
+        .insert_resource(ClearColor(HAZE_COLOR))
         .add_systems(Startup, setup)
-        .add_systems(Update, fly_camera)
+        .add_systems(Update, ramp_lens_effects)
         .run();
 }
 
-/// Marker + state for the entity that flies along the street.
-#[derive(Component)]
-struct CameraPath {
-    curve: CubicCurve<Vec3>,
-    /// Parametric position along the curve, in the curve's own domain (0..=segments).
-    t: f32,
+/// Time since the street came on screen, for ramping the lens effects in.
+#[derive(Component, Default)]
+struct LensRamp {
     elapsed: f32,
 }
 
-fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
-    // Control points tracing the street, in scene-local units (pre-scale).
-    // X positions come from the StreetLamp2..9 nodes baked into the glTF scene
-    // graph (world-space, sorted along the street). Z sits on the road
-    // centerline between the two lamp rows (z=-7900 and z=-6401), Y is a
-    // rider's eye height above the road surface (~1.7m once scaled).
-    //
-    // StreetLamp3 (x=-18800.0) and StreetLamp7 (x=-17835.6) stand almost
-    // directly across the road from each other, barely 964 units apart on X.
-    // Feeding both into the Catmull-Rom spline next to neighboring points
-    // 7000+ units away makes the curve overshoot and briefly reverse on X,
-    // which is what flips buildings from one side of the screen to the
-    // other mid-flight. Merging them into their midpoint keeps the path
-    // monotonic along the street.
-    let control_points = vec![
-        Vec3::new(-34950.0, 170.0, -7150.0),
-        Vec3::new(-31808.14, 170.0, -7150.0),
-        Vec3::new(-25983.96, 170.0, -7150.0),
-        Vec3::new(-18317.8, 170.0, -7150.0),
-        Vec3::new(-4794.79, 170.0, -7150.0),
-        Vec3::new(2913.36, 170.0, -7150.0),
-        Vec3::new(5864.18, 170.0, -7150.0),
-    ]
-    .into_iter()
-    .map(|p| p * SCENE_SCALE)
-    .collect::<Vec<_>>();
-
-    let curve = CubicCardinalSpline::new_catmull_rom(control_points)
-        .to_curve()
-        .expect("need at least 4 control points to build a curve");
+fn setup(
+    mut commands: Commands,
+    zoom: Res<NestedZoom>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let geometry = zoom.geometry;
+    let depth = geometry.depth();
 
     commands.spawn((
         Camera3d::default(),
         Hdr,
+        geometry.camera_transform(),
         Projection::Perspective(PerspectiveProjection {
-            fov: 45.0_f32.to_radians(),
+            fov: CAMERA_FOV_DEGREES.to_radians(),
+            far: SKY_RADIUS * 2.0,
             ..default()
         }),
+        DistanceFog {
+            color: HAZE_COLOR,
+            directional_light_color: SUN_GLOW_COLOR,
+            directional_light_exponent: 12.0,
+            falloff: FogFalloff::ExponentialSquared {
+                density: FOG_DENSITY_AT_DEPTH / depth,
+            },
+        },
         ChromaticAberration::default(),
         Vignette::default(),
         LensDistortion::default(),
@@ -84,16 +96,7 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
             shutter_angle: 0.15,
             samples: 2,
         },
-        CameraPath {
-            curve,
-            t: 0.0,
-            elapsed: 0.0,
-        },
-    ));
-
-    commands.spawn((
-        WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset("model.glb"))),
-        Transform::from_scale(Vec3::splat(SCENE_SCALE)),
+        LensRamp::default(),
     ));
 
     commands.spawn((
@@ -103,44 +106,87 @@ fn setup(mut commands: Commands, asset_server: Res<AssetServer>) {
             ..default()
         },
         Transform::default().looking_to(Vec3::new(-0.4, -0.8, -0.3), Vec3::Y),
+        CascadeShadowConfigBuilder {
+            first_cascade_far_bound: 25.0,
+            maximum_distance: 450.0,
+            ..default()
+        }
+        .build(),
+    ));
+
+    // Sky dome around the camera: haze at and below the horizon, blue above.
+    commands.spawn((
+        Mesh3d(meshes.add(sky_dome_mesh())),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            unlit: true,
+            fog_enabled: false,
+            cull_mode: None,
+            ..default()
+        })),
+        Transform::from_translation(geometry.eye),
+        NotShadowCaster,
+        NotShadowReceiver,
+    ));
+
+    // Endless ground, so nothing past the street model's edges is empty.
+    commands.spawn((
+        Mesh3d(
+            meshes.add(
+                Plane3d::default()
+                    .mesh()
+                    .size(SKY_RADIUS * 1.8, SKY_RADIUS * 1.8),
+            ),
+        ),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: FILL_GROUND_COLOR,
+            perceptual_roughness: 1.0,
+            ..default()
+        })),
+        Transform::from_xyz(geometry.eye.x, -FILL_GROUND_DEPTH, geometry.eye.z),
+        NotShadowCaster,
     ));
 }
 
-fn fly_camera(
+fn sky_dome_mesh() -> Mesh {
+    let mut mesh = Sphere::new(SKY_RADIUS).mesh().uv(64, 32);
+    let horizon = HAZE_COLOR.to_linear();
+    let zenith = SKY_ZENITH_COLOR.to_linear();
+    let colors: Vec<[f32; 4]> = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) => positions
+            .iter()
+            .map(|p| {
+                let up = (p[1] / SKY_RADIUS).max(0.0);
+                // Stay hazy close to the horizon, then open up into blue.
+                let t = up.powf(0.6);
+                horizon.mix(&zenith, t).to_f32_array()
+            })
+            .collect(),
+        _ => unreachable!("sphere meshes always have Float32x3 positions"),
+    };
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    mesh
+}
+
+fn ramp_lens_effects(
     time: Res<Time>,
+    zoom: Res<NestedZoom>,
     mut query: Query<(
-        &mut Transform,
-        &mut Projection,
-        &mut CameraPath,
+        &mut LensRamp,
         &mut ChromaticAberration,
         &mut Vignette,
         &mut LensDistortion,
     )>,
 ) {
-    for (mut transform, mut projection, mut path, mut chromatic, mut vignette, mut lens) in
-        &mut query
-    {
-        path.elapsed += time.delta_secs();
-        let intensity = (path.elapsed / RAMP_UP_SECONDS).clamp(0.0, 1.0);
-        let eased = intensity * intensity * (3.0 - 2.0 * intensity); // smoothstep
-
-        let max_t = path.curve.domain().end();
-        // Ramp from a crawl up to a constant cruise speed, then hold it —
-        // the movie's shot doesn't keep accelerating for its whole length.
-        let speed = 0.05 + eased * 0.2;
-        path.t = (path.t + speed * time.delta_secs()).min(max_t);
-
-        let pos = path.curve.position(path.t);
-        let look_ahead_t = (path.t + 0.05).min(max_t);
-        let look_at = path.curve.position(look_ahead_t);
-        transform.translation = pos;
-        if (look_at - pos).length_squared() > 1e-6 {
-            transform.look_at(look_at, Vec3::Y);
-        }
-
-        if let Projection::Perspective(perspective) = &mut *projection {
-            perspective.fov = (45.0 + eased * 20.0).to_radians();
-        }
+    if !zoom.is_ready() {
+        return;
+    }
+    for (mut ramp, mut chromatic, mut vignette, mut lens) in &mut query {
+        // Saturates instead of growing forever, so long runs stay exact.
+        ramp.elapsed = (ramp.elapsed + time.delta_secs()).min(RAMP_UP_SECONDS);
+        let t = ramp.elapsed / RAMP_UP_SECONDS;
+        let eased = t * t * (3.0 - 2.0 * t); // smoothstep
 
         chromatic.intensity = eased * 0.06;
         chromatic.max_samples = 8 + (eased * 24.0) as u32;

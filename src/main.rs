@@ -27,8 +27,8 @@ const CAMERA_FOV_DEGREES: f32 = 55.0;
 /// Haze the street dissolves into towards the vanishing point. The fog, the
 /// sky at the horizon, and the clear color all use it, so there is no seam
 /// anywhere between geometry and sky.
-const HAZE_COLOR: Color = Color::srgb(0.85, 0.80, 0.70);
-const SKY_ZENITH_COLOR: Color = Color::srgb(0.42, 0.56, 0.78);
+const HAZE_COLOR: Color = Color::srgb(0.72, 0.80, 0.88);
+const SKY_ZENITH_COLOR: Color = Color::srgb(0.25, 0.50, 0.90);
 const SUN_GLOW_COLOR: Color = Color::srgba(1.0, 0.86, 0.6, 0.5);
 
 /// Distance (meters) at which the haze has all but swallowed the street. The

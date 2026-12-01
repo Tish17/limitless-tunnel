@@ -1,152 +1,100 @@
-//! "Limitless" tunnel-vision shot: the camera flies forever down an
-//! infinitely-tiled street while its field of view gradually narrows (a
-//! crash zoom), with chromatic aberration / vignette / lens distortion /
-//! motion blur ramping up alongside it to mimic the NZT-48 effect from the
-//! movie.
-//!
-//! The street geometry itself is finite (one glTF scene), so "infinite" is
-//! achieved by chunk streaming: only a handful of tile copies ever exist at
-//! once. As the camera's X position crosses into a new tile, the farthest
-//! trailing tile is despawned and a new one is spawned ahead, keeping memory
-//! and draw calls bounded no matter how long the flight runs.
+//! "Limitless" endless-zoom shot: the camera stands still while the picture
+//! of the street grows out of its center forever (see [`nested_zoom`]), with
+//! a vignette ramping in to mimic the NZT-48 effect from the movie.
+
+mod nested_zoom;
+mod texture_mips;
 
 use bevy::{
+    asset::RenderAssetUsages,
     camera::Hdr,
-    post_process::{
-        effect_stack::{ChromaticAberration, LensDistortion, Vignette},
-        motion_blur::MotionBlur,
-    },
+    light::{CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver},
+    pbr::{DistanceFog, FogFalloff},
+    post_process::effect_stack::Vignette,
     prelude::*,
 };
-use std::collections::BTreeMap;
+use nested_zoom::{NestedZoom, NestedZoomPlugin};
+use texture_mips::TextureMipsPlugin;
 
-/// Scale factor applied to the raw glTF scene. The source model's units put
-/// the street roughly 60_000 units across, so we shrink it down to a
-/// human-ish scale (meters) for the camera position/FOV values below to make sense.
-const SCENE_SCALE: f32 = 1.0 / 100.0;
+/// How long the vignette takes to ramp in once the street is on screen,
+/// in seconds. The zoom itself runs at a constant rate from the first frame.
+const RAMP_UP_SECONDS: f32 = 1.5;
 
-/// Width of the scene's mesh bounding box along X, in raw glTF units
-/// (measured from accessor min/max: -38600.0..17200.0), scaled down to
-/// world units. Offsetting repeated copies of the scene by exactly this
-/// width tiles them edge-to-edge along the street with no gap or overlap.
-const STREET_TILE_WIDTH: f32 = 55800.0 * SCENE_SCALE;
+/// Vertical field of view. It stays fixed: all apparent motion comes from the
+/// nested zoom, so changing the FOV would break the constant zoom speed.
+const CAMERA_FOV_DEGREES: f32 = 55.0;
 
-/// How many tiles are kept loaded ahead of and behind the camera's current
-/// tile. With the default perspective far plane (1000 units) and a tile
-/// width of ~558 units, a radius of 3 (≈1674 units ahead) comfortably covers
-/// the farthest visible distance even at the narrowest zoomed-in FOV, with
-/// margin so a new tile is always ready before it would otherwise pop in.
-const LOADED_TILE_RADIUS: i64 = 10;
+/// Haze the street dissolves into towards the vanishing point. The fog, the
+/// sky at the horizon, and the clear color all use it, so there is no seam
+/// anywhere between geometry and sky.
+const HAZE_COLOR: Color = Color::srgb(0.72, 0.80, 0.88);
+const SKY_ZENITH_COLOR: Color = Color::srgb(0.25, 0.50, 0.90);
+const SUN_GLOW_COLOR: Color = Color::srgba(1.0, 0.86, 0.6, 0.5);
 
-/// Forward speed along the street, in world units (meters) per second.
-/// Constant — the camera no longer accelerates over time.
-const FLIGHT_SPEED: f32 = 0.0;
+/// Distance (meters) at which the haze has all but swallowed the street. The
+/// zoom keeps streets coming out of the vanishing point from tens of
+/// kilometers away; by the time they are big enough to see, they have come
+/// out of the haze.
+const FOG_VISIBILITY: f32 = 25_000.0;
 
-/// How long the post-process intensities (chromatic aberration, vignette,
-/// lens distortion) take to ramp up to their peak, in seconds.
-const ZOOM_DURATION_SECONDS: f32 = 10.0;
+/// Ground color of the endless plane under the street. The street model's
+/// own ground only covers its city block; this catches the view past its
+/// edges.
+const FILL_GROUND_COLOR: Color = Color::srgb(0.55, 0.55, 0.53);
+/// How far below the street's ground the fill plane sits, in meters.
+const FILL_GROUND_DEPTH: f32 = 0.03;
 
-/// Field of view at the start of the shot, in degrees.
-///
-/// Buildings in this scene are only ~32 world units tall. At a wide value
-/// like 130° (a 65° half-angle), the view cone clears their rooftops by
-/// ~50 world units away and keeps opening from there — the camera ends up
-/// staring into empty sky over the buildings almost immediately, which is
-/// what exposes Bevy's default clear color (a plain dark gray) with no sky
-/// or fog to hide it. 100° keeps a dramatic wide-angle opening shot without
-/// immediately looking over the rooftops.
-const FOV_START_DEGREES: f32 = 140.0;
-
-/// Field of view once the zoom-in finishes, in degrees — narrower reads as
-/// "zoomed in".
-///
-/// 1° (near-telescopic) combined with full-strength lens distortion and
-/// chromatic aberration made the buildings warp and fringe so hard the shot
-/// read as broken rather than intense. 12° keeps a strong "zoomed in" push
-/// without the extreme end of the curve.
-const FOV_END_DEGREES: f32 = 10.0;
-
-/// How long one leg of the FOV ping-pong (either `FOV_START_DEGREES` to
-/// `FOV_END_DEGREES`, or back) takes, in seconds. The FOV changes at a
-/// constant rate (degrees per second) throughout, reversing direction at
-/// each end forever instead of holding once it arrives.
-const FOV_ZOOM_DURATION_SECONDS: f32 = 3.0;
-
-/// Z position of the road centerline (pre-scale), on the street's original
-/// tile (tile index 0). Every tile repeats this same local layout, so a
-/// tile's centerline in world space is always this plus its X offset.
-const ROAD_CENTER_Z: f32 = -7150.0 * SCENE_SCALE;
-
-/// Rider's eye height above the road surface, in world units.
-const CAMERA_HEIGHT: f32 = 170.0 * SCENE_SCALE;
+/// Has to enclose the farthest level (a few tens of kilometers away).
+const SKY_RADIUS: f32 = 200_000.0;
 
 fn main() {
     App::new()
-        .add_plugins(DefaultPlugins)
-        .insert_resource(LoadedTiles::default())
+        .add_plugins((
+            DefaultPlugins.set(bevy::gltf::GltfPlugin {
+                default_sampler: texture_mips::sampler(),
+                ..default()
+            }),
+            NestedZoomPlugin,
+            TextureMipsPlugin,
+        ))
+        .insert_resource(ClearColor(HAZE_COLOR))
         .add_systems(Startup, setup)
-        .add_systems(Update, (fly_camera, zoom_camera, stream_tiles))
+        .add_systems(Update, ramp_vignette)
         .run();
 }
 
-/// State for the zoom animation.
+/// Time since the street came on screen, for ramping the vignette in.
 #[derive(Component, Default)]
-struct ZoomState {
+struct VignetteRamp {
     elapsed: f32,
 }
 
-/// Marker for the camera that flies down the street, so `stream_tiles` can
-/// find its position without needing to also match `ZoomState`.
-#[derive(Component)]
-struct FlightCamera;
-
-/// Marker for a spawned copy of the street scene. Despawning this entity
-/// despawns the whole tile, since the loaded glTF scene spawns as its
-/// children. Which tile slot it occupies is tracked by [`LoadedTiles`]'s key,
-/// not stored here.
-#[derive(Component)]
-struct StreetTile;
-
-/// Tracks which tile indices currently have a spawned [`StreetTile`], keyed
-/// by index, so `stream_tiles` can diff "should be loaded" against "is
-/// loaded" without re-scanning every tile entity each frame.
-#[derive(Resource, Default)]
-struct LoadedTiles(BTreeMap<i64, Entity>);
-
 fn setup(
     mut commands: Commands,
-    asset_server: Res<AssetServer>,
-    mut tiles: ResMut<LoadedTiles>,
+    zoom: Res<NestedZoom>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    // The camera starts at the beginning of tile 0's street and flies down
-    // +X forever; `stream_tiles` keeps tiles loaded around wherever it ends
-    // up. Z sits on the road centerline between the two lamp rows
-    // (z=-7900 and z=-6401 pre-scale), Y is a rider's eye height above the
-    // road surface.
-    let start = Vec3::new(-34950.0 * SCENE_SCALE, CAMERA_HEIGHT, ROAD_CENTER_Z);
+    let eye = zoom.eye;
 
     commands.spawn((
         Camera3d::default(),
         Hdr,
-        Transform::from_translation(start).looking_to(Vec3::X, Vec3::Y),
+        zoom.camera_transform(),
         Projection::Perspective(PerspectiveProjection {
-            fov: FOV_START_DEGREES.to_radians(),
+            fov: CAMERA_FOV_DEGREES.to_radians(),
+            far: SKY_RADIUS * 2.0,
             ..default()
         }),
-        ChromaticAberration::default(),
-        Vignette::default(),
-        LensDistortion::default(),
-        MotionBlur {
-            shutter_angle: 0.15,
-            samples: 2,
+        DistanceFog {
+            color: HAZE_COLOR,
+            directional_light_color: SUN_GLOW_COLOR,
+            directional_light_exponent: 12.0,
+            falloff: FogFalloff::from_visibility_squared(FOG_VISIBILITY),
         },
-        ZoomState::default(),
-        FlightCamera,
+        Vignette::default(),
+        VignetteRamp::default(),
     ));
-
-    for index in -LOADED_TILE_RADIUS..=LOADED_TILE_RADIUS {
-        spawn_tile(&mut commands, &asset_server, &mut tiles, index);
-    }
 
     commands.spawn((
         DirectionalLight {
@@ -154,104 +102,87 @@ fn setup(
             shadow_maps_enabled: true,
             ..default()
         },
-        Transform::default().looking_to(Vec3::new(-0.4, -0.8, -0.3), Vec3::Y),
+        // The light shines across the street, never along it: the zoom
+        // stretches the scene along the street, and with no component along
+        // that axis both the shadows and the shading of the stretched blocks
+        // come out exactly as on the unstretched ones.
+        Transform::default().looking_to(Vec3::new(0.0, -0.8, -0.45), Vec3::Y),
+        CascadeShadowConfigBuilder {
+            first_cascade_far_bound: 10.0,
+            maximum_distance: 1500.0,
+            ..default()
+        }
+        .build(),
+    ));
+
+    // Sky dome around the camera: haze at and below the horizon, blue above.
+    commands.spawn((
+        Mesh3d(meshes.add(sky_dome_mesh())),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            unlit: true,
+            fog_enabled: false,
+            cull_mode: None,
+            ..default()
+        })),
+        Transform::from_translation(eye),
+        NotShadowCaster,
+        NotShadowReceiver,
+    ));
+
+    // Endless ground, so nothing past the street model's edges is empty.
+    commands.spawn((
+        Mesh3d(
+            meshes.add(
+                Plane3d::default()
+                    .mesh()
+                    .size(SKY_RADIUS * 1.8, SKY_RADIUS * 1.8),
+            ),
+        ),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: FILL_GROUND_COLOR,
+            perceptual_roughness: 1.0,
+            ..default()
+        })),
+        Transform::from_xyz(eye.x, -FILL_GROUND_DEPTH, eye.z),
+        NotShadowCaster,
     ));
 }
 
-/// Spawns the tile at the given index (its glTF copy is offset by
-/// `index * STREET_TILE_WIDTH` along X) and records it in `tiles`.
-fn spawn_tile(
-    commands: &mut Commands,
-    asset_server: &AssetServer,
-    tiles: &mut LoadedTiles,
-    index: i64,
-) {
-    let offset_x = index as f32 * STREET_TILE_WIDTH;
-    let entity = commands
-        .spawn((
-            WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset("model.glb"))),
-            Transform::from_translation(Vec3::new(offset_x, 0.0, 0.0))
-                .with_scale(Vec3::splat(SCENE_SCALE)),
-            StreetTile,
-        ))
-        .id();
-    tiles.0.insert(index, entity);
+fn sky_dome_mesh() -> Mesh {
+    let mut mesh = Sphere::new(SKY_RADIUS).mesh().uv(64, 32);
+    let horizon = HAZE_COLOR.to_linear();
+    let zenith = SKY_ZENITH_COLOR.to_linear();
+    let colors: Vec<[f32; 4]> = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) => positions
+            .iter()
+            .map(|p| {
+                let up = (p[1] / SKY_RADIUS).max(0.0);
+                // Stay hazy close to the horizon, then open up into blue.
+                let t = up.powf(0.6);
+                horizon.mix(&zenith, t).to_f32_array()
+            })
+            .collect(),
+        _ => unreachable!("sphere meshes always have Float32x3 positions"),
+    };
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    mesh
 }
 
-/// Flies the camera forever down +X at a constant speed.
-fn fly_camera(time: Res<Time>, mut camera: Single<&mut Transform, With<FlightCamera>>) {
-    camera.translation.x += FLIGHT_SPEED * time.delta_secs();
-}
-
-/// Chunk streaming: keeps exactly the tiles within [`LOADED_TILE_RADIUS`] of
-/// the camera's current tile loaded, spawning new ones ahead and despawning
-/// ones left behind as the camera crosses tile boundaries. This is what lets
-/// the flight run forever without the loaded geometry (or draw calls) ever
-/// growing — at most `2 * LOADED_TILE_RADIUS + 1` tiles exist at once.
-fn stream_tiles(
-    mut commands: Commands,
-    asset_server: Res<AssetServer>,
-    mut tiles: ResMut<LoadedTiles>,
-    camera: Single<&Transform, With<FlightCamera>>,
-) {
-    let current_index = (camera.translation.x / STREET_TILE_WIDTH).floor() as i64;
-    let wanted_min = current_index - LOADED_TILE_RADIUS;
-    let wanted_max = current_index + LOADED_TILE_RADIUS;
-
-    for index in wanted_min..=wanted_max {
-        if !tiles.0.contains_key(&index) {
-            spawn_tile(&mut commands, &asset_server, &mut tiles, index);
-        }
-    }
-
-    let stale: Vec<i64> = tiles
-        .0
-        .keys()
-        .copied()
-        .filter(|index| *index < wanted_min || *index > wanted_max)
-        .collect();
-    for index in stale {
-        if let Some(entity) = tiles.0.remove(&index) {
-            commands.entity(entity).despawn();
-        }
-    }
-}
-
-fn zoom_camera(
+fn ramp_vignette(
     time: Res<Time>,
-    mut query: Query<(
-        &mut Projection,
-        &mut ZoomState,
-        &mut ChromaticAberration,
-        &mut Vignette,
-        &mut LensDistortion,
-    )>,
+    zoom: Res<NestedZoom>,
+    mut query: Query<(&mut VignetteRamp, &mut Vignette)>,
 ) {
-    for (mut projection, mut zoom, mut chromatic, mut vignette, mut lens) in &mut query {
-        zoom.elapsed += time.delta_secs();
-        let t = (zoom.elapsed / ZOOM_DURATION_SECONDS).clamp(0.0, 1.0);
+    if !zoom.is_ready() {
+        return;
+    }
+    for (mut ramp, mut vignette) in &mut query {
+        // Saturates instead of growing forever, so long runs stay exact.
+        ramp.elapsed = (ramp.elapsed + time.delta_secs()).min(RAMP_UP_SECONDS);
+        let t = ramp.elapsed / RAMP_UP_SECONDS;
         let eased = t * t * (3.0 - 2.0 * t); // smoothstep
-
-        // FOV changes at a constant rate (not eased), ping-ponging forever
-        // between FOV_START_DEGREES and FOV_END_DEGREES instead of holding
-        // once it arrives at either end. `phase` sweeps 0..2 every full
-        // round trip; the first half (0..1) is the way in, the second half
-        // (1..2) mirrors back the way out.
-        let phase = (zoom.elapsed / FOV_ZOOM_DURATION_SECONDS) % 2.0;
-        let fov_t = if phase <= 1.0 { phase } else { 2.0 - phase };
-        if let Projection::Perspective(perspective) = &mut *projection {
-            let fov_degrees = FOV_START_DEGREES + fov_t * (FOV_END_DEGREES - FOV_START_DEGREES);
-            perspective.fov = fov_degrees.to_radians();
-        }
-
-        chromatic.intensity = eased * 0.03;
-        chromatic.max_samples = 8 + (eased * 24.0) as u32;
-
         vignette.intensity = eased * 0.35;
-
-        // Capped low: at the old 0.12, combined with the narrow end FOV,
-        // the barrel warp bent building edges into visible curves instead
-        // of reading as a subtle lens effect.
-        lens.intensity = eased * 0.04;
     }
 }

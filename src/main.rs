@@ -1,25 +1,22 @@
 //! "Limitless" endless-zoom shot: the camera stands still while the picture
 //! of the street grows out of its center forever (see [`nested_zoom`]), with
-//! chromatic aberration
-//! / vignette / lens distortion / motion blur ramping up to mimic the NZT-48
-//! effect from the movie.
+//! a vignette ramping in to mimic the NZT-48 effect from the movie.
 
 mod nested_zoom;
+mod texture_mips;
 
 use bevy::{
     asset::RenderAssetUsages,
     camera::Hdr,
     light::{CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver},
     pbr::{DistanceFog, FogFalloff},
-    post_process::{
-        effect_stack::{ChromaticAberration, LensDistortion, Vignette},
-        motion_blur::MotionBlur,
-    },
+    post_process::effect_stack::Vignette,
     prelude::*,
 };
 use nested_zoom::{NestedZoom, NestedZoomPlugin};
+use texture_mips::TextureMipsPlugin;
 
-/// How long the lens effects take to ramp in once the street is on screen,
+/// How long the vignette takes to ramp in once the street is on screen,
 /// in seconds. The zoom itself runs at a constant rate from the first frame.
 const RAMP_UP_SECONDS: f32 = 1.5;
 
@@ -52,16 +49,23 @@ const SKY_RADIUS: f32 = 200_000.0;
 
 fn main() {
     App::new()
-        .add_plugins((DefaultPlugins, NestedZoomPlugin))
+        .add_plugins((
+            DefaultPlugins.set(bevy::gltf::GltfPlugin {
+                default_sampler: texture_mips::sampler(),
+                ..default()
+            }),
+            NestedZoomPlugin,
+            TextureMipsPlugin,
+        ))
         .insert_resource(ClearColor(HAZE_COLOR))
         .add_systems(Startup, setup)
-        .add_systems(Update, ramp_lens_effects)
+        .add_systems(Update, ramp_vignette)
         .run();
 }
 
-/// Time since the street came on screen, for ramping the lens effects in.
+/// Time since the street came on screen, for ramping the vignette in.
 #[derive(Component, Default)]
-struct LensRamp {
+struct VignetteRamp {
     elapsed: f32,
 }
 
@@ -88,14 +92,8 @@ fn setup(
             directional_light_exponent: 12.0,
             falloff: FogFalloff::from_visibility_squared(FOG_VISIBILITY),
         },
-        ChromaticAberration::default(),
         Vignette::default(),
-        LensDistortion::default(),
-        MotionBlur {
-            shutter_angle: 0.15,
-            samples: 2,
-        },
-        LensRamp::default(),
+        VignetteRamp::default(),
     ));
 
     commands.spawn((
@@ -172,30 +170,19 @@ fn sky_dome_mesh() -> Mesh {
     mesh
 }
 
-fn ramp_lens_effects(
+fn ramp_vignette(
     time: Res<Time>,
     zoom: Res<NestedZoom>,
-    mut query: Query<(
-        &mut LensRamp,
-        &mut ChromaticAberration,
-        &mut Vignette,
-        &mut LensDistortion,
-    )>,
+    mut query: Query<(&mut VignetteRamp, &mut Vignette)>,
 ) {
     if !zoom.is_ready() {
         return;
     }
-    for (mut ramp, mut chromatic, mut vignette, mut lens) in &mut query {
+    for (mut ramp, mut vignette) in &mut query {
         // Saturates instead of growing forever, so long runs stay exact.
         ramp.elapsed = (ramp.elapsed + time.delta_secs()).min(RAMP_UP_SECONDS);
         let t = ramp.elapsed / RAMP_UP_SECONDS;
         let eased = t * t * (3.0 - 2.0 * t); // smoothstep
-
-        chromatic.intensity = eased * 0.06;
-        chromatic.max_samples = 8 + (eased * 24.0) as u32;
-
         vignette.intensity = eased * 0.35;
-
-        lens.intensity = eased * 0.12;
     }
 }

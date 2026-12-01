@@ -45,7 +45,7 @@ use bevy::{
 /// factor of `e` every `1/k` seconds. This is the single knob for how fast
 /// the shot pushes in; it can also be changed at runtime through
 /// [`NestedZoom::rate`]. Negative values zoom out.
-pub const ZOOM_RATE: f64 = 0.06;
+pub const ZOOM_RATE: f64 = 0.03;
 
 /// Scale ratio `r` between consecutive levels. Closer to 1 makes the size
 /// change where one level hands over to the next smaller, at the cost of more

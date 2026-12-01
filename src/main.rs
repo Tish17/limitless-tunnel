@@ -1,5 +1,6 @@
-//! "Limitless" endless-zoom shot: the camera stands still while the street
-//! pushes towards it forever (see [`nested_zoom`]), with chromatic aberration
+//! "Limitless" endless-zoom shot: the camera stands still while the picture
+//! of the street grows out of its center forever (see [`nested_zoom`]), with
+//! chromatic aberration
 //! / vignette / lens distortion / motion blur ramping up to mimic the NZT-48
 //! effect from the movie.
 
@@ -33,20 +34,21 @@ const HAZE_COLOR: Color = Color::srgb(0.85, 0.80, 0.70);
 const SKY_ZENITH_COLOR: Color = Color::srgb(0.42, 0.56, 0.78);
 const SUN_GLOW_COLOR: Color = Color::srgba(1.0, 0.86, 0.6, 0.5);
 
-/// Fog density as a fraction of the distance to the vanishing point: with
-/// squared-exponential falloff, `density · depth = 1.9` leaves about 3% of
-/// the scene visible at the vanishing point and hides the levels that have
-/// shrunk to a few pixels, while the nearest levels stay crisp.
-const FOG_DENSITY_AT_DEPTH: f32 = 1.9;
+/// Distance (meters) at which the haze has all but swallowed the street. The
+/// zoom keeps streets coming out of the vanishing point from tens of
+/// kilometers away; by the time they are big enough to see, they have come
+/// out of the haze.
+const FOG_VISIBILITY: f32 = 25_000.0;
 
 /// Ground color of the endless plane under the street. The street model's
 /// own ground only covers its city block; this catches the view past its
-/// edges and through the slivers between levels.
+/// edges.
 const FILL_GROUND_COLOR: Color = Color::srgb(0.55, 0.55, 0.53);
 /// How far below the street's ground the fill plane sits, in meters.
 const FILL_GROUND_DEPTH: f32 = 0.03;
 
-const SKY_RADIUS: f32 = 9000.0;
+/// Has to enclose the farthest level (a few tens of kilometers away).
+const SKY_RADIUS: f32 = 200_000.0;
 
 fn main() {
     App::new()
@@ -69,13 +71,12 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let geometry = zoom.geometry;
-    let depth = geometry.depth();
+    let eye = zoom.eye;
 
     commands.spawn((
         Camera3d::default(),
         Hdr,
-        geometry.camera_transform(),
+        zoom.camera_transform(),
         Projection::Perspective(PerspectiveProjection {
             fov: CAMERA_FOV_DEGREES.to_radians(),
             far: SKY_RADIUS * 2.0,
@@ -85,9 +86,7 @@ fn setup(
             color: HAZE_COLOR,
             directional_light_color: SUN_GLOW_COLOR,
             directional_light_exponent: 12.0,
-            falloff: FogFalloff::ExponentialSquared {
-                density: FOG_DENSITY_AT_DEPTH / depth,
-            },
+            falloff: FogFalloff::from_visibility_squared(FOG_VISIBILITY),
         },
         ChromaticAberration::default(),
         Vignette::default(),
@@ -105,10 +104,14 @@ fn setup(
             shadow_maps_enabled: true,
             ..default()
         },
-        Transform::default().looking_to(Vec3::new(-0.4, -0.8, -0.3), Vec3::Y),
+        // The light shines across the street, never along it: the zoom
+        // stretches the scene along the street, and with no component along
+        // that axis both the shadows and the shading of the stretched blocks
+        // come out exactly as on the unstretched ones.
+        Transform::default().looking_to(Vec3::new(0.0, -0.8, -0.45), Vec3::Y),
         CascadeShadowConfigBuilder {
-            first_cascade_far_bound: 25.0,
-            maximum_distance: 450.0,
+            first_cascade_far_bound: 10.0,
+            maximum_distance: 1500.0,
             ..default()
         }
         .build(),
@@ -124,7 +127,7 @@ fn setup(
             cull_mode: None,
             ..default()
         })),
-        Transform::from_translation(geometry.eye),
+        Transform::from_translation(eye),
         NotShadowCaster,
         NotShadowReceiver,
     ));
@@ -143,7 +146,7 @@ fn setup(
             perceptual_roughness: 1.0,
             ..default()
         })),
-        Transform::from_xyz(geometry.eye.x, -FILL_GROUND_DEPTH, geometry.eye.z),
+        Transform::from_xyz(eye.x, -FILL_GROUND_DEPTH, eye.z),
         NotShadowCaster,
     ));
 }

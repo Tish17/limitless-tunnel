@@ -51,7 +51,7 @@ use bevy::{
 /// `ln(LEVEL_ZOOM)/k` seconds. This is the single knob for the speed of the
 /// shot; it can also be changed at runtime through [`NestedZoom::rate`].
 /// Negative values zoom out.
-pub const ZOOM_RATE: f64 = 0.6;
+pub const ZOOM_RATE: f64 = 1.0;
 
 /// How much the picture grows while one block passes: each block fills a
 /// `[D, LEVEL_ZOOM·D]` slice of depth.

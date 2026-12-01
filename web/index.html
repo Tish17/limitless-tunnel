@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>limitless-tunnel</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: #b8ccE0;
+    }
+    canvas {
+      display: block;
+      outline: none;
+    }
+    #status {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      font: 16px/1.4 system-ui, sans-serif;
+      color: #22313f;
+    }
+  </style>
+</head>
+<body>
+  <div id="status">Loading…</div>
+  <script type="module">
+    import init from "./limitless-tunnel.js";
+
+    const status = document.getElementById("status");
+    // Bevy adds its canvas to <body>; hide the message once it shows up.
+    new MutationObserver((_, observer) => {
+      if (document.querySelector("canvas")) {
+        status.remove();
+        observer.disconnect();
+      }
+    }).observe(document.body, { childList: true });
+
+    init().catch((error) => {
+      // winit hands control back to the browser by throwing; that is not a failure.
+      if (!String(error).includes("Using exceptions for control flow")) {
+        status.textContent = "Failed to start: " + error;
+        throw error;
+      }
+    });
+  </script>
+</body>
+</html>

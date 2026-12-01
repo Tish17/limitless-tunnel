@@ -1,0 +1,65 @@
+# Builds the app for the browser (WebAssembly) and publishes it to GitHub Pages
+# on every push to master.
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      # wasm-bindgen-cli has to match the wasm-bindgen version in Cargo.lock.
+      - name: Read wasm-bindgen version
+        id: wasm-bindgen
+        run: |
+          version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+
+      - name: Build
+        run: cargo build --profile web-release --target wasm32-unknown-unknown
+
+      - name: Bundle
+        run: |
+          wasm-bindgen --no-typescript --remove-name-section --remove-producers-section \
+            --target web --out-dir dist \
+            target/wasm32-unknown-unknown/web-release/limitless-tunnel.wasm
+          cp web/index.html dist/
+          cp -r assets dist/
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

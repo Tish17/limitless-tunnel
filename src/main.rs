@@ -50,10 +50,26 @@ const SKY_RADIUS: f32 = 200_000.0;
 fn main() {
     App::new()
         .add_plugins((
-            DefaultPlugins.set(bevy::gltf::GltfPlugin {
-                default_sampler: texture_mips::sampler(),
-                ..default()
-            }),
+            DefaultPlugins
+                .set(bevy::gltf::GltfPlugin {
+                    default_sampler: texture_mips::sampler(),
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "limitless-tunnel".into(),
+                        // On the web: fill the page instead of a fixed-size canvas.
+                        fit_canvas_to_parent: true,
+                        ..default()
+                    }),
+                    ..default()
+                })
+                .set(AssetPlugin {
+                    // Static hosting (GitHub Pages) has no `.meta` files; don't
+                    // ask for them, every miss is a 404.
+                    meta_check: bevy::asset::AssetMetaCheck::Never,
+                    ..default()
+                }),
             NestedZoomPlugin,
             TextureMipsPlugin,
         ))

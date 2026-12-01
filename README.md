@@ -13,6 +13,23 @@ vanishing point.
 cargo run --release
 ```
 
+### In the browser
+
+Every push to `master` is built for WebAssembly and published to GitHub Pages
+by [`.github/workflows/pages.yml`](.github/workflows/pages.yml). To build the
+same bundle locally:
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version <version of wasm-bindgen in Cargo.lock>
+cargo build --profile web-release --target wasm32-unknown-unknown
+wasm-bindgen --no-typescript --remove-name-section --remove-producers-section \
+  --target web --out-dir dist \
+  target/wasm32-unknown-unknown/web-release/limitless-tunnel.wasm
+cp web/index.html dist/ && cp -r assets dist/
+python3 -m http.server --directory dist 8000   # then open http://localhost:8000
+```
+
 ## How it works
 
 Scaling the scene **along the view axis only** moves every point's image
